@@ -1,0 +1,20 @@
+name = "edunova-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-03"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "plataforma_cursos"
+database_id = "85bc3610-c7fc-41b6-9f61-d1b4c47a0e8f"
+
+# R2 es opcional. Descomenta cuando quieras guardar archivos.
+# [[r2_buckets]]
+# binding = "BUCKET"
+# bucket_name = "edunova-files"
+
+[vars]
+CORS_ORIGINS = "*"
+JWT_ISSUER = "edunova-api"
+AUTH_REQUIRED = "false"

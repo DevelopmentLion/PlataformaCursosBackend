@@ -1,0 +1,7 @@
+# Copia este archivo como .dev.vars para desarrollo local.
+# En producción configura los secretos con:
+#   npx wrangler secret put JWT_SECRET
+
+JWT_SECRET="cambia-este-secreto-en-produccion"
+CORS_ORIGINS="http://localhost:3000"
+AUTH_REQUIRED="false"

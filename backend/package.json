@@ -1,0 +1,24 @@
+{
+  "name": "edunova-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "cf-typegen": "wrangler types",
+    "db:apply:local": "wrangler d1 execute plataforma_cursos --local --file=./migrations/0001_schema.sql",
+    "db:apply:remote": "wrangler d1 execute plataforma_cursos --remote --file=./migrations/0001_schema.sql",
+    "db:seed:local": "wrangler d1 execute plataforma_cursos --local --file=./migrations/0002_seed_demo.sql",
+    "db:seed:remote": "wrangler d1 execute plataforma_cursos --remote --file=./migrations/0002_seed_demo.sql"
+  },
+  "dependencies": {
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261202.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.171.0"
+  }
+}
