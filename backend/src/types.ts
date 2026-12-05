@@ -7,6 +7,7 @@ export interface Env {
   JWT_ISSUER?: string;
   CORS_ORIGINS?: string;
   AUTH_REQUIRED?: string;
+  FIREBASE_PROJECT_ID?: string;
 }
 
 export interface AuthUser {

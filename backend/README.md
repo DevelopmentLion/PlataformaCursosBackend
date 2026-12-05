@@ -161,6 +161,7 @@ Las variables públicas están en `wrangler.toml`:
 CORS_ORIGINS = "https://tudominio.com,https://www.tudominio.com"
 JWT_ISSUER = "edunova-api"
 AUTH_REQUIRED = "false"
+FIREBASE_PROJECT_ID = "plataforma-cursos-c8cb8"
 ```
 
 - `CORS_ORIGINS`: lista separada por comas. Usa `*` solo mientras pruebas.
@@ -168,6 +169,22 @@ AUTH_REQUIRED = "false"
   Se deja en `"false"` para poder conectar primero el frontend actual, que todavía
   trabaja con `localStorage`.
 - `JWT_SECRET`: secreto para firmar tokens. Nunca lo subas al repositorio.
+- `FIREBASE_PROJECT_ID`: ID del proyecto de Firebase que emite los ID tokens de
+  Google. El Worker valida la firma RS256 contra las claves públicas de Firebase,
+  además de `iss`, `aud`, `exp` y el proveedor `google.com`.
+
+### Inicio de sesión con Google
+
+El frontend obtiene un ID token con Firebase Web SDK y lo envía a
+`POST /api/auth/google`. El Worker:
+
+1. Verifica la firma del token con el JWKS público de Firebase (WebCrypto).
+2. Busca en D1 una cuenta con el correo verificado.
+3. Si no existe, la crea con rol `student` y perfil de alumno.
+4. Devuelve el JWT propio de EDUNOVA, igual que `/auth/login`.
+
+No se necesita Firebase Admin SDK ni `serviceAccount`. Solo el
+`FIREBASE_PROJECT_ID` público.
 
 ## 6. Ejecutar en local
 
@@ -267,6 +284,7 @@ se dirigirán al Worker.
 ```text
 POST   /api/auth/register
 POST   /api/auth/login
+POST   /api/auth/google        { "idToken": "..." }
 GET    /api/auth/me
 POST   /api/auth/logout
 ```
@@ -385,6 +403,9 @@ DELETE /api/pagos/:id
   `crypto.subtle`, disponible nativamente en Workers. Workers no permite más
   de 100 000 iteraciones, por lo que ese es el máximo soportado.
 - Los tokens son JWT HS256 firmados con `JWT_SECRET` y válidos por 7 días.
+- Los inicios de sesión con Google se validan contra Firebase (RS256 + JWKS).
+  La cuenta se vincula por correo verificado; nunca se acepta un rol enviado
+  por el cliente en `/auth/google`.
 - CORS se configura con `CORS_ORIGINS`. En producción no uses `*`.
 
 ## 11. R2 para archivos (opcional)

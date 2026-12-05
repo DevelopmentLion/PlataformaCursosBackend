@@ -5,3 +5,4 @@
 JWT_SECRET="cambia-este-secreto-en-produccion"
 CORS_ORIGINS="http://localhost:3000"
 AUTH_REQUIRED="false"
+FIREBASE_PROJECT_ID="plataforma-cursos-c8cb8"

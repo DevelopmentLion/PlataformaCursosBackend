@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { AppEnv, DbRow, UserRole } from '../types';
 import { first, run } from '../lib/db';
 import { signAuthToken } from '../lib/auth';
+import { verifyFirebaseIdToken } from '../lib/firebase';
 import { mapUser } from '../lib/mappers';
 import { hashPassword, verifyPassword } from '../lib/password';
 import {
@@ -164,6 +165,124 @@ auth.post('/login', async (c) => {
   });
 
   return c.json({ token, tokenType: 'Bearer', user: mapUser(userRow) });
+});
+
+auth.post('/google', async (c) => {
+  const body = await readJson(c);
+  const idToken = pickString(body, 'idToken', 'id_token', 'token');
+
+  if (!idToken) {
+    return c.json({ message: 'Falta el token de Google.' }, 400);
+  }
+
+  let firebaseUser;
+  try {
+    firebaseUser = await verifyFirebaseIdToken(c.env, idToken);
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'No se pudo verificar la cuenta de Google.';
+    return c.json({ message }, 401);
+  }
+
+  const email = firebaseUser.email.toLowerCase();
+
+  let userRow = await first<DbRow>(
+    c,
+    `${USER_SELECT} WHERE u.email = ? COLLATE NOCASE AND u.eliminado_en IS NULL LIMIT 1`,
+    email,
+  );
+
+  let created = false;
+
+  if (!userRow) {
+    const deletedAccount = await first<{ id: number; eliminado_en: string | null }>(
+      c,
+      'SELECT id, eliminado_en FROM usuarios WHERE email = ? COLLATE NOCASE LIMIT 1',
+      email,
+    );
+
+    if (deletedAccount) {
+      return c.json(
+        {
+          message:
+            'Ese correo pertenece a una cuenta eliminada. Contacta al administrador de la plataforma.',
+        },
+        409,
+      );
+    }
+
+    const displayName = toTrimmedString(firebaseUser.name);
+    const bodyNames = `${toTrimmedString(
+      pickString(body, 'firstName', 'nombres'),
+    )} ${toTrimmedString(pickString(body, 'lastName', 'apellidos'))}`.trim();
+    const nameParts = (displayName || bodyNames).split(/\s+/).filter(Boolean);
+    const nombres = nameParts[0] || email.split('@')[0] || 'Alumno';
+    const apellidos = nameParts.slice(1).join(' ') || 'Google';
+
+    // password_hash es obligatorio en el esquema. Para cuentas de Google se
+    // guarda un marcador que verifyPassword nunca acepta como contraseña.
+    const result = await run(
+      c,
+      `INSERT INTO usuarios
+        (email, password_hash, email_verificado, nombres, apellidos, avatar_url,
+         rol, estado)
+       VALUES (?, ?, 1, ?, ?, ?, 'student', 'activo')`,
+      email,
+      `firebase-google$${firebaseUser.uid}`,
+      nombres,
+      apellidos,
+      firebaseUser.picture ?? null,
+    );
+
+    const userId = toId(result.meta.last_row_id);
+    await createProfile(c, userId, 'student');
+
+    userRow = await findUserRow(c, userId);
+    if (!userRow) {
+      return c.json({ message: 'No se pudo crear la cuenta.' }, 500);
+    }
+    created = true;
+  } else {
+    if (toTrimmedString(userRow.estado, 'activo') !== 'activo') {
+      return c.json({ message: 'Esta cuenta está desactivada.' }, 403);
+    }
+
+    await run(
+      c,
+      'UPDATE usuarios SET ultimo_acceso = CURRENT_TIMESTAMP WHERE id = ?',
+      userRow.id,
+    );
+
+    if (!userRow.avatar_url && firebaseUser.picture) {
+      await run(
+        c,
+        'UPDATE usuarios SET avatar_url = ? WHERE id = ?',
+        firebaseUser.picture,
+        userRow.id,
+      );
+      userRow.avatar_url = firebaseUser.picture;
+    }
+  }
+
+  const role = toTrimmedString(userRow.rol, 'student') as UserRole;
+  const token = await signAuthToken(c.env, {
+    id: toId(userRow.id),
+    email: String(userRow.email ?? email),
+    role,
+    nombre: `${String(userRow.nombres ?? '')} ${String(userRow.apellidos ?? '')}`.trim(),
+  });
+
+  return c.json(
+    {
+      token,
+      tokenType: 'Bearer',
+      user: mapUser(userRow),
+      isNew: created,
+    },
+    created ? 201 : 200,
+  );
 });
 
 auth.get('/me', async (c) => {
