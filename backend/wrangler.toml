@@ -9,10 +9,10 @@ binding = "DB"
 database_name = "plataforma_cursos"
 database_id = "85bc3610-c7fc-41b6-9f61-d1b4c47a0e8f"
 
-# R2 es opcional. Descomenta cuando quieras guardar archivos.
-# [[r2_buckets]]
-# binding = "BUCKET"
-# bucket_name = "edunova-files"
+# Almacenamiento de archivos de recursos (videos, PDFs, imágenes, etc.).
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "edunova-files"
 
 [vars]
 CORS_ORIGINS = "*"
