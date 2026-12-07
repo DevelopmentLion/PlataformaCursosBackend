@@ -19,3 +19,9 @@ CORS_ORIGINS = "*"
 JWT_ISSUER = "edunova-api"
 AUTH_REQUIRED = "false"
 FIREBASE_PROJECT_ID = "plataforma-cursos-c8cb8"
+
+# Mercado Pago (Checkout Pro). El access token vive como secreto:
+#   npx wrangler secret put MP_ACCESS_TOKEN
+MP_ENV = "production"
+FRONTEND_URL = "https://plataformacursos.developmentec.workers.dev"
+API_PUBLIC_URL = "https://edunova-api.developmentec.workers.dev"

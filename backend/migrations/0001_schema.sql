@@ -1,9 +1,9 @@
 -- ============================================================
 -- Plataforma de Cursos · Esquema completo (SQLite 3)
--- 15 tablas: usuarios, alumnos, instructores, cursos, inscripciones,
+-- 17 tablas: usuarios, alumnos, instructores, cursos, inscripciones,
 -- cursos_guardados, objetivos_curso, secciones, lecciones,
 -- contenido_lecciones, recursos, resenas, progreso_lecciones,
--- pagos y certificados.
+-- pagos, certificados, payment_orders y payment_order_items.
 --
 -- Ejecuta TODO este archivo sobre la misma base de datos.
 -- Si usas la consola:
@@ -685,7 +685,7 @@ CREATE TABLE IF NOT EXISTS pagos (
   monto                  REAL            NOT NULL CHECK (monto >= 0),
   moneda                 TEXT            NOT NULL DEFAULT 'USD',
   metodo                 TEXT            NOT NULL DEFAULT 'tarjeta'
-                                         CHECK (metodo IN ('tarjeta', 'paypal', 'transferencia', 'gratis')),
+                                         CHECK (metodo IN ('tarjeta', 'paypal', 'transferencia', 'gratis', 'mercadopago')),
   estado                 TEXT            NOT NULL DEFAULT 'pendiente'
                                          CHECK (estado IN ('pendiente', 'completado', 'fallido', 'reembolsado', 'cancelado')),
 
@@ -787,5 +787,88 @@ FOR EACH ROW
 BEGIN
   UPDATE certificados
   SET fecha_actualizacion = CURRENT_TIMESTAMP
+  WHERE id = OLD.id;
+END;
+
+-- ============================================================
+-- 16. Órdenes de pago de Mercado Pago
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS payment_orders (
+  id                  TEXT            NOT NULL PRIMARY KEY, -- UUID generado por el backend
+  usuario_id          INTEGER         NOT NULL,
+  description         TEXT            NOT NULL,
+  amount_cents        INTEGER         NOT NULL CHECK (amount_cents >= 0),
+  currency            TEXT            NOT NULL DEFAULT 'MXN'
+                                      CHECK (currency IN ('MXN')),
+  payer_email         TEXT            NOT NULL,
+  status              TEXT            NOT NULL DEFAULT 'pending'
+                                      CHECK (status IN (
+                                        'pending', 'in_process', 'approved',
+                                        'rejected', 'cancelled', 'refunded',
+                                        'charged_back'
+                                      )),
+  status_detail       TEXT,
+  mp_preference_id    TEXT,
+  mp_payment_id       TEXT,
+  external_reference  TEXT            NOT NULL,
+
+  created_at          TEXT            NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at          TEXT            NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+  CONSTRAINT fk_payment_orders_usuario
+    FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
+    ON DELETE CASCADE
+    ON UPDATE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS payment_order_items (
+  id                 INTEGER         NOT NULL PRIMARY KEY AUTOINCREMENT,
+  order_id           TEXT            NOT NULL,
+  curso_id           INTEGER         NOT NULL,
+  titulo             TEXT            NOT NULL,
+  unit_amount_cents  INTEGER         NOT NULL CHECK (unit_amount_cents >= 0),
+  quantity           INTEGER         NOT NULL DEFAULT 1 CHECK (quantity > 0),
+
+  created_at         TEXT            NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+  CONSTRAINT fk_payment_order_items_order
+    FOREIGN KEY (order_id) REFERENCES payment_orders (id)
+    ON DELETE CASCADE
+    ON UPDATE CASCADE,
+
+  CONSTRAINT fk_payment_order_items_curso
+    FOREIGN KEY (curso_id) REFERENCES cursos (id)
+    ON DELETE CASCADE
+    ON UPDATE CASCADE,
+
+  CONSTRAINT uq_payment_order_items_curso UNIQUE (order_id, curso_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_orders_usuario
+  ON payment_orders (usuario_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_payment_orders_status
+  ON payment_orders (status);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_orders_preference
+  ON payment_orders (mp_preference_id)
+  WHERE mp_preference_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_orders_payment
+  ON payment_orders (mp_payment_id)
+  WHERE mp_payment_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_orders_external_ref
+  ON payment_orders (external_reference);
+
+CREATE INDEX IF NOT EXISTS idx_payment_order_items_order
+  ON payment_order_items (order_id);
+CREATE INDEX IF NOT EXISTS idx_payment_order_items_curso
+  ON payment_order_items (curso_id);
+
+CREATE TRIGGER IF NOT EXISTS trg_payment_orders_fecha_actualizacion
+AFTER UPDATE ON payment_orders
+FOR EACH ROW
+BEGIN
+  UPDATE payment_orders
+  SET updated_at = CURRENT_TIMESTAMP
   WHERE id = OLD.id;
 END;

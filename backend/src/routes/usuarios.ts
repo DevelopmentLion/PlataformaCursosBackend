@@ -589,15 +589,24 @@ usuarios.post('/usuarios/:usuarioId/inscripciones', async (c) => {
     return c.json({ message: 'El ID del curso es obligatorio.' }, 400);
   }
 
+  // Solo el propio estudiante (o un super administrador) puede inscribirse.
+  const authUser = c.get('user');
+  if (!authUser) {
+    return c.json({ message: 'Inicia sesión para inscribirte en un curso.' }, 401);
+  }
+  if (authUser.role !== 'super_admin' && authUser.id !== String(usuarioId)) {
+    return c.json({ message: 'Solo puedes inscribirte a ti mismo.' }, 403);
+  }
+
   const [userRow, courseRow] = await Promise.all([
     first<{ id: number }>(
       c,
       'SELECT id FROM usuarios WHERE id = ? AND eliminado_en IS NULL LIMIT 1',
       usuarioId,
     ),
-    first<{ id: number }>(
+    first<{ id: number; titulo: string; precio: number }>(
       c,
-      'SELECT id FROM cursos WHERE id = ? AND eliminado_en IS NULL LIMIT 1',
+      'SELECT id, titulo, precio FROM cursos WHERE id = ? AND eliminado_en IS NULL LIMIT 1',
       cursoId,
     ),
   ]);
@@ -616,6 +625,35 @@ usuarios.post('/usuarios/:usuarioId/inscripciones', async (c) => {
 
   if (existing && toTrimmedString(existing.estado, 'activa') !== 'cancelada') {
     return c.json(mapInscripcion(existing));
+  }
+
+  // Los cursos de pago solo se habilitan con una orden aprobada de Mercado
+  // Pago que incluya exactamente este curso. Los gratuitos no requieren pago.
+  const precio = Number(courseRow.precio ?? 0);
+  if (precio > 0 && authUser.role !== 'super_admin') {
+    const approvedOrder = await first<{ id: string }>(
+      c,
+      `SELECT o.id
+         FROM payment_orders o
+         JOIN payment_order_items i ON i.order_id = o.id
+        WHERE o.usuario_id = ? AND i.curso_id = ? AND o.status = 'approved'
+        LIMIT 1`,
+      usuarioId,
+      cursoId,
+    );
+
+    if (!approvedOrder) {
+      return c.json(
+        {
+          message:
+            'Este curso requiere un pago aprobado antes de inscribirte. Completa tu compra para obtener acceso.',
+          requiresPayment: true,
+          cursoId,
+          precio,
+        },
+        402,
+      );
+    }
   }
 
   if (existing) {

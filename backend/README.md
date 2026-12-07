@@ -173,6 +173,49 @@ FIREBASE_PROJECT_ID = "plataforma-cursos-c8cb8"
   Google. El Worker valida la firma RS256 contra las claves públicas de Firebase,
   además de `iss`, `aud`, `exp` y el proveedor `google.com`.
 
+### Mercado Pago (Checkout Pro)
+
+Variables requeridas:
+
+```env
+MP_ACCESS_TOKEN="TEST-... o APP_USR-..."
+MP_WEBHOOK_SECRET="secreto-de-firma-del-webhook"
+MP_ENV="sandbox"          # "production" al publicar
+FRONTEND_URL="https://tudominio.com"
+API_PUBLIC_URL="https://api.tudominio.com"
+```
+
+En producción se guardan como secretos:
+
+```bash
+npx wrangler secret put MP_ACCESS_TOKEN
+npx wrangler secret put MP_WEBHOOK_SECRET
+```
+
+`FRONTEND_URL` y `API_PUBLIC_URL` pueden ir en `[vars]` de `wrangler.toml`
+(no son secretos). Si `API_PUBLIC_URL` se omite, se usa el origen de la
+petición para construir el `notification_url`.
+
+Aplica la migración de las órdenes de pago antes de usar el checkout:
+
+```bash
+npx wrangler d1 execute plataforma_cursos --remote \
+  --file=./database/018_create_payment_orders.sql
+
+npx wrangler d1 execute plataforma_cursos --remote \
+  --file=./database/019_add_mercadopago_metodo.sql
+```
+
+Configura el webhook en el panel de Mercado Pago con esta URL:
+
+```text
+https://api.tudominio.com/api/webhooks/mercadopago
+```
+
+Eventos: `payment`. El endpoint valida `x-signature` con `MP_WEBHOOK_SECRET`,
+consulta el pago real a Mercado Pago y solo entonces habilita los cursos.
+La página de retorno **no** otorga acceso por sí sola.
+
 ### Inicio de sesión con Google
 
 El frontend obtiene un ID token con Firebase Web SDK y lo envía a

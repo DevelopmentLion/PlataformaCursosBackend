@@ -11,6 +11,7 @@ import usuariosRoutes from './routes/usuarios';
 import certificadosRoutes from './routes/certificados';
 import resenasRoutes from './routes/resenas';
 import pagosRoutes from './routes/pagos';
+import mercadopagoRoutes from './routes/mercadopago';
 
 const app = new Hono<AppEnv>();
 
@@ -51,6 +52,8 @@ app.use('/api/*', loadAuthUser);
 // Las rutas de autenticación siempre quedan abiertas.
 app.use('/api/*', async (c, next) => {
   if (c.req.path.startsWith('/api/auth/')) return next();
+  // Mercado Pago llama al webhook sin JWT; se valida con su propia firma.
+  if (c.req.path === '/api/webhooks/mercadopago') return next();
   return requireWriteAuth(c, next);
 });
 
@@ -95,6 +98,7 @@ app.route('/api', usuariosRoutes);
 app.route('/api', certificadosRoutes);
 app.route('/api', resenasRoutes);
 app.route('/api', pagosRoutes);
+app.route('/api', mercadopagoRoutes);
 
 app.notFound((c) =>
   c.json(

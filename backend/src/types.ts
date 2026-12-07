@@ -8,6 +8,13 @@ export interface Env {
   CORS_ORIGINS?: string;
   AUTH_REQUIRED?: string;
   FIREBASE_PROJECT_ID?: string;
+
+  // Mercado Pago (Checkout Pro)
+  MP_ACCESS_TOKEN?: string;
+  MP_WEBHOOK_SECRET?: string;
+  MP_ENV?: string; // 'sandbox' | 'production'
+  FRONTEND_URL?: string;
+  API_PUBLIC_URL?: string;
 }
 
 export interface AuthUser {

@@ -6,3 +6,15 @@ JWT_SECRET="cambia-este-secreto-en-produccion"
 CORS_ORIGINS="http://localhost:3000"
 AUTH_REQUIRED="false"
 FIREBASE_PROJECT_ID="plataforma-cursos-c8cb8"
+
+# Mercado Pago (Checkout Pro)
+# Access Token de tu aplicación en https://www.mercadopago.com.mx/developers
+# Usa el token de PRUEBA mientras desarrollas y el de PRODUCCIÓN al publicar.
+MP_ACCESS_TOKEN="TEST-0000000000000000-000000-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-000000000"
+MP_WEBHOOK_SECRET=""
+MP_ENV="sandbox"
+# URL pública del frontend; se usa para las back_urls de Mercado Pago.
+FRONTEND_URL="http://localhost:3000"
+# URL pública de este backend (para el notification_url del webhook).
+# Si se omite, se usa el origen de la petición.
+API_PUBLIC_URL=""
