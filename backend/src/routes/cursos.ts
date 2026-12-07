@@ -40,6 +40,44 @@ const getCourseRow = async (
     id,
   );
 
+/**
+ * Comprueba que el usuario autenticado pueda gestionar el curso.
+ * Un super administrador puede con cualquiera; un instructor solo con los
+ * cursos que creó. Devuelve una respuesta de error o `null` si está permitido.
+ */
+const ensureCourseAccess = (
+  c: Context<AppEnv>,
+  course: DbRow,
+): Response | null => {
+  const authUser = c.get('user');
+  if (!authUser) {
+    return c.json({ message: 'Inicia sesión para gestionar cursos.' }, 401);
+  }
+
+  if (authUser.role === 'super_admin') return null;
+
+  if (authUser.role !== 'instructor') {
+    return c.json(
+      { message: 'No tienes permisos para gestionar cursos.' },
+      403,
+    );
+  }
+
+  const ownerId =
+    course.instructor_id === undefined || course.instructor_id === null
+      ? ''
+      : String(course.instructor_id);
+
+  if (ownerId !== authUser.id) {
+    return c.json(
+      { message: 'Solo puedes gestionar los cursos que tú creaste.' },
+      403,
+    );
+  }
+
+  return null;
+};
+
 const getSections = async (
   c: Context<AppEnv>,
   courseId: string | number,
@@ -188,7 +226,9 @@ const updateCourseFromBody = async (
     params.push(bestseller ? 1 : 0);
   }
 
-  const instructorId = await resolveInstructorId(c, body);
+  // En las actualizaciones solo se cambia el dueño si el cuerpo lo indica
+  // explícitamente; así editar un curso no lo reasigna al usuario actual.
+  const instructorId = pickNumberValue(body, 'instructorId', 'instructor_id');
   if (instructorId) {
     sets.push('instructor_id = ?');
     params.push(instructorId);
@@ -459,6 +499,9 @@ cursos.put('/cursos/:id', async (c) => {
   const existing = await getCourseRow(c, id);
   if (!existing) return c.json({ message: 'Curso no encontrado.' }, 404);
 
+  const denied = ensureCourseAccess(c, existing);
+  if (denied) return denied;
+
   return updateCourseFromBody(c, id);
 });
 
@@ -468,6 +511,9 @@ cursos.patch('/cursos/:id', async (c) => {
 
   const existing = await getCourseRow(c, id);
   if (!existing) return c.json({ message: 'Curso no encontrado.' }, 404);
+
+  const denied = ensureCourseAccess(c, existing);
+  if (denied) return denied;
 
   return updateCourseFromBody(c, id);
 });
@@ -479,36 +525,10 @@ cursos.delete('/cursos/:id', async (c) => {
   const existing = await getCourseRow(c, id);
   if (!existing) return c.json({ message: 'Curso no encontrado.' }, 404);
 
-  // La eliminación siempre requiere sesión: un super administrador puede
-  // eliminar cualquier curso, pero un instructor solo los que creó.
-  const authUser = c.get('user');
-  if (!authUser) {
-    return c.json(
-      { message: 'Inicia sesión para eliminar cursos.' },
-      401,
-    );
-  }
-
-  if (authUser.role !== 'super_admin') {
-    if (authUser.role !== 'instructor') {
-      return c.json(
-        { message: 'No tienes permisos para eliminar cursos.' },
-        403,
-      );
-    }
-
-    const ownerId =
-      existing.instructor_id === undefined || existing.instructor_id === null
-        ? ''
-        : String(existing.instructor_id);
-
-    if (ownerId !== authUser.id) {
-      return c.json(
-        { message: 'Solo puedes eliminar los cursos que tú creaste.' },
-        403,
-      );
-    }
-  }
+  // La eliminación requiere sesión: un super administrador puede eliminar
+  // cualquier curso, pero un instructor solo los que creó.
+  const denied = ensureCourseAccess(c, existing);
+  if (denied) return denied;
 
   await run(
     c,
@@ -595,6 +615,124 @@ cursos.post('/cursos/:cursoId/contenido', async (c) => {
 
   const content = await buildCourseContent(c, courseId);
   return c.json(content, 201);
+});
+
+/**
+ * Reemplaza los objetivos y sincroniza las secciones de un curso.
+ * Las secciones que llegan con un id existente se actualizan (conservando
+ * sus lecciones); las que no lo tienen se crean y las ausentes se eliminan.
+ */
+cursos.put('/cursos/:cursoId/contenido', async (c) => {
+  const courseId = c.req.param('cursoId');
+  const parsedCourseId = parseId(courseId);
+  if (!parsedCourseId) {
+    return c.json({ message: 'ID de curso no válido.' }, 400);
+  }
+
+  const course = await getCourseRow(c, parsedCourseId);
+  if (!course) return c.json({ message: 'Curso no encontrado.' }, 404);
+
+  const denied = ensureCourseAccess(c, course);
+  if (denied) return denied;
+
+  const body = await readJson(c);
+  const objectives = asArray(body.objetivos ?? body.objectives);
+  const sections = asArray(body.secciones ?? body.sections);
+
+  const existingSectionRows = await all<{ id: number }>(
+    c,
+    'SELECT id FROM secciones WHERE curso_id = ? AND eliminado_en IS NULL',
+    parsedCourseId,
+  );
+  const existingIds = new Set(existingSectionRows.map((row) => String(row.id)));
+  const keptIds = new Set<string>();
+
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare('DELETE FROM objetivos_curso WHERE curso_id = ?').bind(
+      parsedCourseId,
+    ),
+  ];
+
+  objectives.forEach((raw, index) => {
+    const objective = asRecord(raw);
+    const descripcion =
+      typeof raw === 'string'
+        ? raw
+        : pickString(objective, 'descripcion', 'description');
+    if (!descripcion) return;
+
+    statements.push(
+      c.env.DB.prepare(
+        'INSERT INTO objetivos_curso (curso_id, descripcion, orden) VALUES (?, ?, ?)',
+      ).bind(
+        parsedCourseId,
+        descripcion,
+        pickNumberValue(objective, 'orden', 'order') ?? index,
+      ),
+    );
+  });
+
+  sections.forEach((raw, index) => {
+    const section = asRecord(raw);
+    const titulo =
+      pickString(section, 'titulo', 'title') ?? `Sección ${index + 1}`;
+    const descripcion =
+      pickString(section, 'descripcion', 'description') ?? null;
+    const duracion = pickString(section, 'duracion', 'duration') ?? null;
+    const orden = pickNumberValue(section, 'orden', 'order') ?? index;
+
+    const rawId = section.id ?? section.seccionId ?? section.seccion_id;
+    const sectionId =
+      rawId === undefined || rawId === null || rawId === ''
+        ? null
+        : Number.parseInt(String(rawId), 10);
+
+    if (
+      sectionId &&
+      Number.isFinite(sectionId) &&
+      existingIds.has(String(sectionId))
+    ) {
+      keptIds.add(String(sectionId));
+      statements.push(
+        c.env.DB.prepare(
+          `UPDATE secciones
+           SET titulo = ?, descripcion = ?, duracion = ?, orden = ?
+           WHERE id = ? AND curso_id = ?`,
+        ).bind(
+          titulo,
+          descripcion,
+          duracion,
+          orden,
+          sectionId,
+          parsedCourseId,
+        ),
+      );
+      return;
+    }
+
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO secciones (curso_id, titulo, descripcion, duracion, orden)
+         VALUES (?, ?, ?, ?, ?)`,
+      ).bind(parsedCourseId, titulo, descripcion, duracion, orden),
+    );
+  });
+
+  existingIds.forEach((existingId) => {
+    if (keptIds.has(existingId)) return;
+    statements.push(
+      c.env.DB.prepare(
+        `UPDATE secciones
+         SET eliminado_en = CURRENT_TIMESTAMP
+         WHERE id = ? AND curso_id = ?`,
+      ).bind(existingId, parsedCourseId),
+    );
+  });
+
+  await batch(c, statements);
+
+  const content = await buildCourseContent(c, courseId);
+  return c.json(content);
 });
 
 cursos.post('/cursos/:cursoId/secciones', async (c) => {

@@ -29,7 +29,10 @@ const resolveOrigin = (env: Env, origin: string | undefined): string => {
 };
 
 app.use('*', logger());
-app.use('*', secureHeaders());
+// Las imágenes de portada y los archivos de recursos se sirven desde este
+// Worker y se muestran en el frontend (otro origen), por eso se permite
+// incrustarlos entre sitios.
+app.use('*', secureHeaders({ crossOriginResourcePolicy: 'cross-origin' }));
 app.use(
   '*',
   cors({
