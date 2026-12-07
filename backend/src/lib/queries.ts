@@ -10,6 +10,36 @@ export const COURSE_SUMMARY_SELECT = `
   SELECT
     c.*,
     TRIM(u.nombres || ' ' || u.apellidos) AS instructor_nombre,
+    u.avatar_url AS instructor_avatar,
+    u.email AS instructor_email,
+    i.biografia AS instructor_bio,
+    i.titulo_academico AS instructor_academic_title,
+    i.especializacion AS instructor_specialization,
+    i.institucion AS instructor_institution,
+    i.grado AS instructor_degree,
+    i.experiencia AS instructor_experience,
+    i.ubicacion AS instructor_location,
+    i.linkedin AS instructor_linkedin,
+    i.sitio_web AS instructor_website,
+    i.idiomas AS instructor_languages,
+    i.certificaciones AS instructor_certifications,
+    (
+      SELECT COALESCE(ROUND(AVG(r.calificacion), 1), 0)
+      FROM resenas r
+      INNER JOIN cursos c2 ON c2.id = r.curso_id
+      WHERE c2.instructor_id = u.id AND r.eliminado_en IS NULL
+    ) AS instructor_rating,
+    (
+      SELECT COUNT(*)
+      FROM cursos c2
+      WHERE c2.instructor_id = u.id AND c2.eliminado_en IS NULL
+    ) AS instructor_courses_count,
+    (
+      SELECT COUNT(*)
+      FROM inscripciones ins
+      INNER JOIN cursos c2 ON c2.id = ins.curso_id
+      WHERE c2.instructor_id = u.id AND ins.estado <> 'cancelada'
+    ) AS instructor_students_count,
     COALESCE((
       SELECT ROUND(AVG(r.calificacion), 1)
       FROM resenas r
@@ -35,6 +65,7 @@ export const COURSE_SUMMARY_SELECT = `
     ) AS lectures_count
   FROM cursos c
   INNER JOIN usuarios u ON u.id = c.instructor_id
+  LEFT JOIN instructores i ON i.usuario_id = u.id
 `;
 
 export const USER_SELECT = `
