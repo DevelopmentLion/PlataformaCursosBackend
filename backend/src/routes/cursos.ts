@@ -639,12 +639,19 @@ cursos.put('/cursos/:cursoId/contenido', async (c) => {
   const objectives = asArray(body.objetivos ?? body.objectives);
   const sections = asArray(body.secciones ?? body.sections);
 
-  const existingSectionRows = await all<{ id: number }>(
+  const existingSectionRows = await all<{
+    id: number;
+    descripcion: string | null;
+  }>(
     c,
-    'SELECT id FROM secciones WHERE curso_id = ? AND eliminado_en IS NULL',
+    `SELECT id, descripcion FROM secciones
+     WHERE curso_id = ? AND eliminado_en IS NULL`,
     parsedCourseId,
   );
   const existingIds = new Set(existingSectionRows.map((row) => String(row.id)));
+  const existingDescriptions = new Map(
+    existingSectionRows.map((row) => [String(row.id), row.descripcion]),
+  );
   const keptIds = new Set<string>();
 
   const statements: D1PreparedStatement[] = [
@@ -676,8 +683,6 @@ cursos.put('/cursos/:cursoId/contenido', async (c) => {
     const section = asRecord(raw);
     const titulo =
       pickString(section, 'titulo', 'title') ?? `Sección ${index + 1}`;
-    const descripcion =
-      pickString(section, 'descripcion', 'description') ?? null;
     const duracion = pickString(section, 'duracion', 'duration') ?? null;
     const orden = pickNumberValue(section, 'orden', 'order') ?? index;
 
@@ -692,6 +697,13 @@ cursos.put('/cursos/:cursoId/contenido', async (c) => {
       Number.isFinite(sectionId) &&
       existingIds.has(String(sectionId))
     ) {
+      // El formulario de edición no expone la descripción de la sección, así
+      // que se conserva la actual cuando no llega en el cuerpo.
+      const descripcion =
+        pickString(section, 'descripcion', 'description') ??
+        existingDescriptions.get(String(sectionId)) ??
+        null;
+
       keptIds.add(String(sectionId));
       statements.push(
         c.env.DB.prepare(
@@ -709,6 +721,9 @@ cursos.put('/cursos/:cursoId/contenido', async (c) => {
       );
       return;
     }
+
+    const descripcion =
+      pickString(section, 'descripcion', 'description') ?? null;
 
     statements.push(
       c.env.DB.prepare(
