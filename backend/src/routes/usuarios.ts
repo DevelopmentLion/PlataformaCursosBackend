@@ -657,6 +657,25 @@ usuarios.delete('/usuarios/:usuarioId/inscripciones/:cursoId', async (c) => {
     return c.json({ message: 'IDs no válidos.' }, 400);
   }
 
+  // Un estudiante solo puede cancelar sus propias inscripciones.
+  const authUser = c.get('user');
+  if (!authUser) {
+    return c.json(
+      { message: 'Inicia sesión para salir de un curso.' },
+      401,
+    );
+  }
+
+  if (
+    authUser.role === 'student' &&
+    authUser.id !== String(usuarioId)
+  ) {
+    return c.json(
+      { message: 'Solo puedes salir de tus propias inscripciones.' },
+      403,
+    );
+  }
+
   const existing = await first<{ id: number }>(
     c,
     `SELECT id FROM inscripciones

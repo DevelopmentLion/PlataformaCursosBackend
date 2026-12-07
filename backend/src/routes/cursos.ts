@@ -479,6 +479,37 @@ cursos.delete('/cursos/:id', async (c) => {
   const existing = await getCourseRow(c, id);
   if (!existing) return c.json({ message: 'Curso no encontrado.' }, 404);
 
+  // La eliminación siempre requiere sesión: un super administrador puede
+  // eliminar cualquier curso, pero un instructor solo los que creó.
+  const authUser = c.get('user');
+  if (!authUser) {
+    return c.json(
+      { message: 'Inicia sesión para eliminar cursos.' },
+      401,
+    );
+  }
+
+  if (authUser.role !== 'super_admin') {
+    if (authUser.role !== 'instructor') {
+      return c.json(
+        { message: 'No tienes permisos para eliminar cursos.' },
+        403,
+      );
+    }
+
+    const ownerId =
+      existing.instructor_id === undefined || existing.instructor_id === null
+        ? ''
+        : String(existing.instructor_id);
+
+    if (ownerId !== authUser.id) {
+      return c.json(
+        { message: 'Solo puedes eliminar los cursos que tú creaste.' },
+        403,
+      );
+    }
+  }
+
   await run(
     c,
     'UPDATE cursos SET eliminado_en = CURRENT_TIMESTAMP WHERE id = ?',
