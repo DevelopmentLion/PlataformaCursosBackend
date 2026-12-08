@@ -9,9 +9,12 @@ export interface Env {
   AUTH_REQUIRED?: string;
   FIREBASE_PROJECT_ID?: string;
 
-  // Mercado Pago (Checkout Pro)
+  // Mercado Pago (Checkout Pro + Payment Brick)
   MP_ACCESS_TOKEN?: string;
   MP_WEBHOOK_SECRET?: string;
+  MP_PUBLIC_KEY?: string;
+  MP_SITE_ID?: string; // 'MLM' para México
+  MP_MAX_INSTALLMENTS?: string;
   MP_ENV?: string; // 'sandbox' | 'production'
   FRONTEND_URL?: string;
   API_PUBLIC_URL?: string;

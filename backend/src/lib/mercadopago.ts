@@ -47,9 +47,63 @@ export interface MpPayment {
   external_reference?: string;
   transaction_amount?: number | string;
   currency_id?: string;
+  payment_method_id?: string;
+  payment_type_id?: string;
   payer?: {
     email?: string;
   };
+  transaction_details?: {
+    external_resource_url?: string;
+    financial_institution?: string;
+    barcode?: {
+      content?: string;
+      type?: string;
+    };
+    [key: string]: unknown;
+  };
+  point_of_interaction?: {
+    transaction_data?: {
+      ticket_url?: string;
+      [key: string]: unknown;
+    };
+    [key: string]: unknown;
+  };
+}
+
+export interface MpPaymentInput {
+  transaction_amount: number;
+  token?: string;
+  description?: string;
+  installments?: number;
+  payment_method_id: string;
+  payment_method_option_id?: string;
+  issuer_id?: string;
+  payer: {
+    email: string;
+    identification?: {
+      type: string;
+      number: string;
+    };
+    first_name?: string;
+    last_name?: string;
+    address?: Record<string, unknown>;
+  };
+  transaction_details?: {
+    financial_institution?: string;
+  };
+  external_reference?: string;
+  statement_descriptor?: string;
+  notification_url?: string;
+  metadata?: Record<string, unknown>;
+  processing_mode?: string;
+}
+
+export interface MpPaymentMethod {
+  id?: string;
+  name?: string;
+  payment_type_id?: string;
+  status?: string;
+  [key: string]: unknown;
 }
 
 export class MercadoPagoError extends Error {
@@ -125,6 +179,36 @@ export const createPreference = (
 /** Obtiene un pago real desde Mercado Pago (no confiar en el body del webhook). */
 export const getPayment = (env: Env, paymentId: string): Promise<MpPayment> =>
   mpRequest<MpPayment>(env, `/v1/payments/${encodeURIComponent(paymentId)}`);
+
+/**
+ * Crea un pago real desde el backend (tarjeta, efectivo o ATM).
+ *
+ * El `X-Idempotency-Key` evita cobros duplicados si el Brick reintenta el
+ * envío o si la red falla después de que Mercado Pago recibió la petición.
+ */
+export const createPayment = (
+  env: Env,
+  payload: MpPaymentInput,
+  idempotencyKey: string,
+): Promise<MpPayment> =>
+  mpRequest<MpPayment>(env, '/v1/payments', {
+    method: 'POST',
+    headers: { 'X-Idempotency-Key': idempotencyKey },
+    body: JSON.stringify(payload),
+  });
+
+/** Lista los medios de pago activos del sitio (MLM = México). */
+export const listPaymentMethods = async (
+  env: Env,
+  siteId = 'MLM',
+): Promise<MpPaymentMethod[]> => {
+  const data = await mpRequest<
+    MpPaymentMethod[] | { results?: MpPaymentMethod[] }
+  >(env, `/v1/payment_methods?site_id=${encodeURIComponent(siteId)}`);
+
+  if (Array.isArray(data)) return data;
+  return Array.isArray(data?.results) ? data.results : [];
+};
 
 const timingSafeEqual = (a: string, b: string): boolean => {
   if (a.length !== b.length) return false;
