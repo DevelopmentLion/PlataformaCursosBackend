@@ -120,17 +120,32 @@ const issueCertificate = async (c: Context<AppEnv>): Promise<Response> => {
     );
 
     if (!enrollment) {
-      const inserted = await run(
-        c,
-        `INSERT INTO inscripciones (usuario_id, curso_id, estado, progreso, fecha_completado)
-         VALUES (?, ?, 'completada', 100, CURRENT_TIMESTAMP)`,
-        usuarioId,
-        cursoId,
+      return c.json(
+        {
+          message:
+            'No existe una inscripción completada para este alumno y curso. Primero debe completar el 100% del curso.',
+        },
+        409,
       );
-      inscripcionId = Number(inserted.meta.last_row_id);
-    } else {
-      inscripcionId = Number(enrollment.id);
     }
+
+    inscripcionId = Number(enrollment.id);
+  }
+
+  // La constancia solo se emite cuando el curso está realmente finalizado.
+  if (
+    String(enrollment?.estado ?? '') !== 'completada' ||
+    Number(enrollment?.progreso ?? 0) < 100
+  ) {
+    return c.json(
+      {
+        message:
+          'Debes completar el 100% del curso antes de descargar tu constancia.',
+        progreso: Number(enrollment?.progreso ?? 0),
+        estado: String(enrollment?.estado ?? 'activa'),
+      },
+      409,
+    );
   }
 
   const sectionRows = await all<DbRow>(

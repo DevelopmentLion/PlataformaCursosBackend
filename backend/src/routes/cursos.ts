@@ -23,12 +23,33 @@ import {
   toNumber,
 } from '../lib/http';
 import { COURSE_SUMMARY_SELECT } from '../lib/queries';
+import { recalcularProgresoCurso } from '../lib/progress';
 
 const cursos = new Hono<AppEnv>();
 
 const validLevels = new Set(['Beginner', 'Intermediate', 'Advanced']);
 const validStatuses = new Set(['borrador', 'publicado', 'archivado']);
 const validContentTypes = new Set(['video', 'pdf', 'text', 'image', 'file']);
+
+const PERCENTAGE_TOLERANCE = 0.01;
+
+const normalizarPorcentaje = (value: number): number =>
+  Math.round(value * 100) / 100;
+
+const porcentajeValido = (value: number): boolean =>
+  Number.isFinite(value) && value >= 0 && value <= 100;
+
+const leerPorcentaje = (
+  source: Record<string, unknown>,
+  fallback = 0,
+): number => {
+  const value = pickNumberValue(source, 'porcentaje', 'percentage', 'peso');
+  return value === undefined ? fallback : normalizarPorcentaje(value);
+};
+
+const sumaCercaDeCien = (values: number[]): boolean =>
+  Math.abs(values.reduce((total, value) => total + value, 0) - 100) <=
+  PERCENTAGE_TOLERANCE;
 
 const getCourseRow = async (
   c: Context<AppEnv>,
@@ -473,14 +494,16 @@ cursos.post('/cursos', async (c) => {
     const statements = sections.map((raw, index) => {
       const section = asRecord(raw);
       return c.env.DB.prepare(
-        `INSERT INTO secciones (curso_id, titulo, descripcion, duracion, orden)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO secciones
+          (curso_id, titulo, descripcion, duracion, orden, porcentaje)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       ).bind(
         courseId,
         pickString(section, 'titulo', 'title') ?? `Sección ${index + 1}`,
         pickString(section, 'descripcion', 'description') ?? null,
         pickString(section, 'duracion', 'duration') ?? null,
         pickNumberValue(section, 'orden', 'order') ?? index,
+        leerPorcentaje(section),
       );
     });
     await batch(c, statements);
@@ -599,14 +622,16 @@ cursos.post('/cursos/:cursoId/contenido', async (c) => {
     const section = asRecord(raw);
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO secciones (curso_id, titulo, descripcion, duracion, orden)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO secciones
+          (curso_id, titulo, descripcion, duracion, orden, porcentaje)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       ).bind(
         courseId,
         pickString(section, 'titulo', 'title') ?? `Sección ${index + 1}`,
         pickString(section, 'descripcion', 'description') ?? null,
         pickString(section, 'duracion', 'duration') ?? null,
         pickNumberValue(section, 'orden', 'order') ?? index,
+        leerPorcentaje(section),
       ),
     );
   });
@@ -642,15 +667,19 @@ cursos.put('/cursos/:cursoId/contenido', async (c) => {
   const existingSectionRows = await all<{
     id: number;
     descripcion: string | null;
+    porcentaje: number;
   }>(
     c,
-    `SELECT id, descripcion FROM secciones
+    `SELECT id, descripcion, porcentaje FROM secciones
      WHERE curso_id = ? AND eliminado_en IS NULL`,
     parsedCourseId,
   );
   const existingIds = new Set(existingSectionRows.map((row) => String(row.id)));
   const existingDescriptions = new Map(
     existingSectionRows.map((row) => [String(row.id), row.descripcion]),
+  );
+  const existingPercentages = new Map(
+    existingSectionRows.map((row) => [String(row.id), Number(row.porcentaje ?? 0)]),
   );
   const keptIds = new Set<string>();
 
@@ -703,18 +732,23 @@ cursos.put('/cursos/:cursoId/contenido', async (c) => {
         pickString(section, 'descripcion', 'description') ??
         existingDescriptions.get(String(sectionId)) ??
         null;
+      const porcentaje = leerPorcentaje(
+        section,
+        existingPercentages.get(String(sectionId)) ?? 0,
+      );
 
       keptIds.add(String(sectionId));
       statements.push(
         c.env.DB.prepare(
           `UPDATE secciones
-           SET titulo = ?, descripcion = ?, duracion = ?, orden = ?
+           SET titulo = ?, descripcion = ?, duracion = ?, orden = ?, porcentaje = ?
            WHERE id = ? AND curso_id = ?`,
         ).bind(
           titulo,
           descripcion,
           duracion,
           orden,
+          porcentaje,
           sectionId,
           parsedCourseId,
         ),
@@ -727,9 +761,17 @@ cursos.put('/cursos/:cursoId/contenido', async (c) => {
 
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO secciones (curso_id, titulo, descripcion, duracion, orden)
-         VALUES (?, ?, ?, ?, ?)`,
-      ).bind(parsedCourseId, titulo, descripcion, duracion, orden),
+        `INSERT INTO secciones
+          (curso_id, titulo, descripcion, duracion, orden, porcentaje)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        parsedCourseId,
+        titulo,
+        descripcion,
+        duracion,
+        orden,
+        leerPorcentaje(section),
+      ),
     );
   });
 
@@ -746,7 +788,239 @@ cursos.put('/cursos/:cursoId/contenido', async (c) => {
 
   await batch(c, statements);
 
+  // Las secciones eliminadas o sus cambios de peso afectan el progreso
+  // ponderado de las inscripciones existentes.
+  await recalcularProgresoCurso(c, parsedCourseId);
+
   const content = await buildCourseContent(c, courseId);
+  return c.json(content);
+});
+
+/**
+ * Guarda la ponderación completa de un curso.
+ *
+ * Las secciones activas deben sumar 100%. Cada sección con lecciones debe
+ * recibir el porcentaje de todas sus lecciones activas y estas deben sumar
+ * 100% dentro de la sección. Una sección sin lecciones solo puede tener 0%.
+ */
+cursos.put('/cursos/:cursoId/ponderacion', async (c) => {
+  const parsedCourseId = parseId(c.req.param('cursoId'));
+  if (!parsedCourseId) {
+    return c.json({ message: 'ID de curso no válido.' }, 400);
+  }
+
+  const course = await getCourseRow(c, parsedCourseId);
+  if (!course) return c.json({ message: 'Curso no encontrado.' }, 404);
+
+  const denied = ensureCourseAccess(c, course);
+  if (denied) return denied;
+
+  const body = await readJson(c);
+  const sectionPayload = asArray(
+    body.secciones ?? body.sections ?? body.ponderacion,
+  );
+  if (sectionPayload.length === 0) {
+    return c.json(
+      { message: 'Agrega al menos una sección con su porcentaje.' },
+      400,
+    );
+  }
+
+  const [sectionRows, lessonRows] = await Promise.all([
+    all<{ id: number }>(
+      c,
+      `SELECT id FROM secciones
+       WHERE curso_id = ? AND eliminado_en IS NULL`,
+      parsedCourseId,
+    ),
+    all<{ id: number; seccion_id: number }>(
+      c,
+      `SELECT l.id, l.seccion_id
+       FROM lecciones l
+       INNER JOIN secciones s ON s.id = l.seccion_id
+       WHERE s.curso_id = ?
+         AND s.eliminado_en IS NULL
+         AND l.eliminado_en IS NULL`,
+      parsedCourseId,
+    ),
+  ]);
+
+  const sectionIds = new Set(sectionRows.map((row) => String(row.id)));
+  const lessonsBySection = new Map<string, Set<string>>();
+  lessonRows.forEach((row) => {
+    const sectionId = String(row.seccion_id);
+    const items = lessonsBySection.get(sectionId) ?? new Set<string>();
+    items.add(String(row.id));
+    lessonsBySection.set(sectionId, items);
+  });
+
+  const parsedSections = new Map<
+    string,
+    { porcentaje: number; lecciones: Map<string, number> }
+  >();
+
+  for (const raw of sectionPayload) {
+    const section = asRecord(raw);
+    const sectionId = toId(
+      section.id ?? section.seccionId ?? section.seccion_id,
+    );
+
+    if (!sectionId || !sectionIds.has(sectionId)) {
+      return c.json(
+        { message: 'Una de las secciones no pertenece a este curso.' },
+        400,
+      );
+    }
+    if (parsedSections.has(sectionId)) {
+      return c.json(
+        { message: 'Hay una sección repetida en la ponderación.' },
+        400,
+      );
+    }
+
+    const porcentajeRaw = pickNumberValue(
+      section,
+      'porcentaje',
+      'percentage',
+      'peso',
+    );
+    if (porcentajeRaw === undefined || !porcentajeValido(porcentajeRaw)) {
+      return c.json(
+        { message: 'Cada sección debe tener un porcentaje entre 0 y 100.' },
+        400,
+      );
+    }
+
+    const lessons = new Map<string, number>();
+    for (const lessonRaw of asArray(section.lecciones ?? section.lessons)) {
+      const lesson = asRecord(lessonRaw);
+      const lessonId = toId(
+        lesson.id ?? lesson.leccionId ?? lesson.leccion_id,
+      );
+      const lessonPercentage = pickNumberValue(
+        lesson,
+        'porcentaje',
+        'percentage',
+        'peso',
+      );
+
+      if (
+        !lessonId ||
+        !lessonsBySection.get(sectionId)?.has(lessonId)
+      ) {
+        return c.json(
+          { message: 'Una de las lecciones no pertenece a su sección.' },
+          400,
+        );
+      }
+      if (lessonPercentage === undefined || !porcentajeValido(lessonPercentage)) {
+        return c.json(
+          { message: 'Cada lección debe tener un porcentaje entre 0 y 100.' },
+          400,
+        );
+      }
+      if (lessons.has(lessonId)) {
+        return c.json(
+          { message: 'Hay una lección repetida en la ponderación.' },
+          400,
+        );
+      }
+
+      lessons.set(lessonId, normalizarPorcentaje(lessonPercentage));
+    }
+
+    parsedSections.set(sectionId, {
+      porcentaje: normalizarPorcentaje(porcentajeRaw),
+      lecciones: lessons,
+    });
+  }
+
+  for (const sectionId of sectionIds) {
+    if (!parsedSections.has(sectionId)) {
+      return c.json(
+        {
+          message:
+            'La ponderación debe incluir todas las secciones activas del curso.',
+        },
+        400,
+      );
+    }
+  }
+
+  const sectionPercentages = Array.from(parsedSections.values()).map(
+    (section) => section.porcentaje,
+  );
+  if (!sumaCercaDeCien(sectionPercentages)) {
+    const total = sectionPercentages.reduce((sum, value) => sum + value, 0);
+    return c.json(
+      {
+        message: `Los porcentajes de las secciones deben sumar 100%. Actualmente suman ${normalizarPorcentaje(total)}%.`,
+      },
+      400,
+    );
+  }
+
+  for (const [sectionId, section] of parsedSections) {
+    const lessonIds = lessonsBySection.get(sectionId) ?? new Set<string>();
+
+    if (lessonIds.size === 0) {
+      if (section.porcentaje > 0) {
+        return c.json(
+          {
+            message:
+              'Una sección sin lecciones no puede tener porcentaje. Agrega al menos una lección o asígnale 0%.',
+          },
+          400,
+        );
+      }
+      continue;
+    }
+
+    if (section.lecciones.size !== lessonIds.size) {
+      return c.json(
+        {
+          message:
+            'Asigna el porcentaje de todas las lecciones activas de cada sección.',
+        },
+        400,
+      );
+    }
+
+    const lessonPercentages = Array.from(section.lecciones.entries())
+      .filter(([lessonId]) => lessonIds.has(lessonId))
+      .map(([, porcentaje]) => porcentaje);
+    if (!sumaCercaDeCien(lessonPercentages)) {
+      const total = lessonPercentages.reduce((sum, value) => sum + value, 0);
+      return c.json(
+        {
+          message: `Las lecciones de una sección deben sumar 100%. Actualmente suman ${normalizarPorcentaje(total)}%.`,
+        },
+        400,
+      );
+    }
+  }
+
+  const statements: D1PreparedStatement[] = [];
+  for (const [sectionId, section] of parsedSections) {
+    statements.push(
+      c.env.DB.prepare(
+        'UPDATE secciones SET porcentaje = ? WHERE id = ? AND curso_id = ?',
+      ).bind(section.porcentaje, sectionId, parsedCourseId),
+    );
+
+    for (const [lessonId, porcentaje] of section.lecciones) {
+      statements.push(
+        c.env.DB.prepare(
+          'UPDATE lecciones SET porcentaje = ? WHERE id = ? AND seccion_id = ?',
+        ).bind(porcentaje, lessonId, sectionId),
+      );
+    }
+  }
+
+  await batch(c, statements);
+  await recalcularProgresoCurso(c, parsedCourseId);
+
+  const content = await buildCourseContent(c, toId(parsedCourseId));
   return c.json(content);
 });
 
@@ -776,15 +1050,18 @@ cursos.post('/cursos/:cursoId/secciones', async (c) => {
     courseId,
   );
 
+  const porcentaje = leerPorcentaje(body);
   const result = await run(
     c,
-    `INSERT INTO secciones (curso_id, titulo, descripcion, duracion, orden)
-     VALUES (?, ?, ?, ?, ?)`,
+    `INSERT INTO secciones
+      (curso_id, titulo, descripcion, duracion, orden, porcentaje)
+     VALUES (?, ?, ?, ?, ?, ?)`,
     courseId,
     titulo,
     pickString(body, 'descripcion', 'description') ?? null,
     pickString(body, 'duracion', 'duration') ?? null,
     pickNumberValue(body, 'orden', 'order') ?? count?.total ?? 0,
+    porcentaje,
   );
 
   return c.json(
@@ -796,6 +1073,7 @@ cursos.post('/cursos/:cursoId/secciones', async (c) => {
         descripcion: pickString(body, 'descripcion', 'description') ?? null,
         duracion: pickString(body, 'duracion', 'duration') ?? null,
         orden: pickNumberValue(body, 'orden', 'order') ?? count?.total ?? 0,
+        porcentaje,
       },
       [],
     ),
@@ -807,9 +1085,10 @@ cursos.delete('/secciones/:seccionId', async (c) => {
   const sectionId = parseId(c.req.param('seccionId'));
   if (!sectionId) return c.json({ message: 'ID de sección no válido.' }, 400);
 
-  const section = await first<{ id: number }>(
+  const section = await first<{ id: number; curso_id: number }>(
     c,
-    'SELECT id FROM secciones WHERE id = ? AND eliminado_en IS NULL LIMIT 1',
+    `SELECT id, curso_id FROM secciones
+     WHERE id = ? AND eliminado_en IS NULL LIMIT 1`,
     sectionId,
   );
   if (!section) return c.json({ message: 'Sección no encontrada.' }, 404);
@@ -831,6 +1110,8 @@ cursos.delete('/secciones/:seccionId', async (c) => {
       'UPDATE secciones SET eliminado_en = CURRENT_TIMESTAMP WHERE id = ?',
     ).bind(sectionId),
   ]);
+
+  await recalcularProgresoCurso(c, section.curso_id);
 
   return c.json({ success: true, message: 'Sección eliminada.' });
 });
@@ -860,17 +1141,22 @@ cursos.post('/secciones/:seccionId/lecciones', async (c) => {
 
   const esPreview = pickBooleanValue(body, 'esPreview', 'es_preview', 'isPreview');
   const orden = pickNumberValue(body, 'orden', 'order') ?? count?.total ?? 0;
+  const porcentaje = leerPorcentaje(body);
 
   const result = await run(
     c,
-    `INSERT INTO lecciones (seccion_id, titulo, descripcion, orden, es_preview)
-     VALUES (?, ?, ?, ?, ?)`,
+    `INSERT INTO lecciones
+      (seccion_id, titulo, descripcion, orden, es_preview, porcentaje)
+     VALUES (?, ?, ?, ?, ?, ?)`,
     sectionId,
     titulo,
     pickString(body, 'descripcion', 'description') ?? null,
     orden,
     esPreview ? 1 : 0,
+    porcentaje,
   );
+
+  await recalcularProgresoCurso(c, section.curso_id);
 
   return c.json(
     mapLesson(
@@ -881,6 +1167,7 @@ cursos.post('/secciones/:seccionId/lecciones', async (c) => {
         descripcion: pickString(body, 'descripcion', 'description') ?? null,
         orden,
         es_preview: esPreview ? 1 : 0,
+        porcentaje,
       },
       [],
     ),
@@ -892,9 +1179,13 @@ cursos.delete('/lecciones/:leccionId', async (c) => {
   const lessonId = parseId(c.req.param('leccionId'));
   if (!lessonId) return c.json({ message: 'ID de lección no válido.' }, 400);
 
-  const lesson = await first<{ id: number }>(
+  const lesson = await first<{ id: number; curso_id: number }>(
     c,
-    'SELECT id FROM lecciones WHERE id = ? AND eliminado_en IS NULL LIMIT 1',
+    `SELECT l.id, s.curso_id
+     FROM lecciones l
+     INNER JOIN secciones s ON s.id = l.seccion_id
+     WHERE l.id = ? AND l.eliminado_en IS NULL
+     LIMIT 1`,
     lessonId,
   );
   if (!lesson) return c.json({ message: 'Lección no encontrada.' }, 404);
@@ -909,6 +1200,8 @@ cursos.delete('/lecciones/:leccionId', async (c) => {
       'UPDATE lecciones SET eliminado_en = CURRENT_TIMESTAMP WHERE id = ?',
     ).bind(lessonId),
   ]);
+
+  await recalcularProgresoCurso(c, lesson.curso_id);
 
   return c.json({ success: true, message: 'Lección eliminada.' });
 });

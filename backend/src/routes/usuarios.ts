@@ -22,6 +22,7 @@ import {
   toTrimmedString,
 } from '../lib/http';
 import { RESENA_SELECT, USER_SELECT } from '../lib/queries';
+import { recalcularProgresoInscripcion } from '../lib/progress';
 
 const usuarios = new Hono<AppEnv>();
 
@@ -58,6 +59,40 @@ const ensureProfile = async (
       userId,
     );
   }
+};
+
+/**
+ * Permite consultar o modificar una inscripción al propio alumno, al
+ * instructor dueño del curso o a un super administrador.
+ */
+const ensureEnrollmentAccess = async (
+  c: Context<AppEnv>,
+  enrollment: DbRow,
+): Promise<Response | null> => {
+  const authUser = c.get('user');
+  if (!authUser) {
+    return c.json(
+      { message: 'Inicia sesión para consultar tu progreso.' },
+      401,
+    );
+  }
+
+  if (authUser.role === 'super_admin') return null;
+  if (String(enrollment.usuario_id) === authUser.id) return null;
+
+  if (authUser.role === 'instructor') {
+    const course = await first<{ instructor_id: number }>(
+      c,
+      'SELECT instructor_id FROM cursos WHERE id = ? LIMIT 1',
+      enrollment.curso_id,
+    );
+    if (course && String(course.instructor_id) === authUser.id) return null;
+  }
+
+  return c.json(
+    { message: 'No tienes acceso al progreso de esta inscripción.' },
+    403,
+  );
 };
 
 const profileFields: Array<{ column: string; keys: string[] }> = [
@@ -737,6 +772,157 @@ usuarios.delete('/usuarios/:usuarioId/inscripciones/:cursoId', async (c) => {
   return c.json({ success: true, message: 'Inscripción cancelada.' });
 });
 
+// ============================================================
+// Progreso ponderado de una inscripción
+// ============================================================
+
+usuarios.get('/inscripciones/:id/progreso', async (c) => {
+  const id = parseId(c.req.param('id'));
+  if (!id) return c.json({ message: 'ID de inscripción no válido.' }, 400);
+
+  const enrollment = await first<DbRow>(
+    c,
+    'SELECT * FROM inscripciones WHERE id = ? LIMIT 1',
+    id,
+  );
+  if (!enrollment) {
+    return c.json({ message: 'Inscripción no encontrada.' }, 404);
+  }
+
+  const denied = await ensureEnrollmentAccess(c, enrollment);
+  if (denied) return denied;
+
+  const rows = await all<DbRow>(
+    c,
+    `SELECT
+       l.id AS leccion_id,
+       l.seccion_id,
+       s.porcentaje AS seccion_porcentaje,
+       l.porcentaje AS leccion_porcentaje,
+       COALESCE(pl.completado, 0) AS completado,
+       pl.fecha_completado
+     FROM lecciones l
+     INNER JOIN secciones s ON s.id = l.seccion_id
+     LEFT JOIN progreso_lecciones pl
+       ON pl.leccion_id = l.id
+      AND pl.inscripcion_id = ?
+     WHERE s.curso_id = ?
+       AND s.eliminado_en IS NULL
+       AND l.eliminado_en IS NULL
+     ORDER BY s.orden, s.id, l.orden, l.id`,
+    id,
+    enrollment.curso_id,
+  );
+
+  return c.json({
+    inscripcion: mapInscripcion(enrollment),
+    lecciones: rows.map((row) => ({
+      leccionId: toId(row.leccion_id),
+      seccionId: toId(row.seccion_id),
+      completado: Number(row.completado ?? 0) === 1,
+      fechaCompletado: row.fecha_completado
+        ? String(row.fecha_completado)
+        : null,
+      porcentajeSeccion: Number(row.seccion_porcentaje ?? 0),
+      porcentajeLeccion: Number(row.leccion_porcentaje ?? 0),
+      porcentajeCurso:
+        (Number(row.seccion_porcentaje ?? 0) *
+          Number(row.leccion_porcentaje ?? 0)) /
+        100,
+    })),
+  });
+});
+
+usuarios.put('/inscripciones/:id/lecciones/:leccionId', async (c) => {
+  const id = parseId(c.req.param('id'));
+  const leccionId = parseId(c.req.param('leccionId'));
+  if (!id || !leccionId) {
+    return c.json({ message: 'IDs no válidos.' }, 400);
+  }
+
+  const enrollment = await first<DbRow>(
+    c,
+    'SELECT * FROM inscripciones WHERE id = ? LIMIT 1',
+    id,
+  );
+  if (!enrollment) {
+    return c.json({ message: 'Inscripción no encontrada.' }, 404);
+  }
+
+  const denied = await ensureEnrollmentAccess(c, enrollment);
+  if (denied) return denied;
+
+  if (String(enrollment.estado ?? '') === 'cancelada') {
+    return c.json(
+      { message: 'No puedes registrar progreso en una inscripción cancelada.' },
+      409,
+    );
+  }
+
+  const lesson = await first<DbRow>(
+    c,
+    `SELECT l.id, l.seccion_id
+     FROM lecciones l
+     INNER JOIN secciones s ON s.id = l.seccion_id
+     WHERE l.id = ?
+       AND s.curso_id = ?
+       AND s.eliminado_en IS NULL
+       AND l.eliminado_en IS NULL
+     LIMIT 1`,
+    leccionId,
+    enrollment.curso_id,
+  );
+  if (!lesson) {
+    return c.json(
+      { message: 'La lección no pertenece a este curso.' },
+      404,
+    );
+  }
+
+  const body = await readJson(c);
+  const completado =
+    pickBooleanValue(body, 'completado', 'completed', 'completar') ?? true;
+
+  await run(
+    c,
+    `INSERT INTO progreso_lecciones
+       (inscripcion_id, leccion_id, completado, fecha_completado)
+     VALUES (?, ?, ?, CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END)
+     ON CONFLICT(inscripcion_id, leccion_id) DO UPDATE SET
+       completado = excluded.completado,
+       fecha_completado = excluded.fecha_completado`,
+    id,
+    leccionId,
+    completado ? 1 : 0,
+    completado ? 1 : 0,
+  );
+
+  await run(
+    c,
+    'UPDATE inscripciones SET ultimo_acceso = CURRENT_TIMESTAMP WHERE id = ?',
+    id,
+  );
+
+  // Se recalcula aquí para garantizar que el 100% exija también la reseña,
+  // incluso en bases de datos que conserven los disparadores anteriores.
+  await recalcularProgresoInscripcion(c, id);
+
+  const updated = await first<DbRow>(
+    c,
+    'SELECT * FROM inscripciones WHERE id = ? LIMIT 1',
+    id,
+  );
+
+  return c.json({
+    inscripcion: updated ? mapInscripcion(updated) : mapInscripcion(enrollment),
+    leccion: {
+      leccionId: toId(lesson.id),
+      seccionId: toId(lesson.seccion_id),
+      completado,
+    },
+  });
+});
+
 usuarios.patch('/inscripciones/:id', async (c) => {
   const id = parseId(c.req.param('id'));
   if (!id) return c.json({ message: 'ID de inscripción no válido.' }, 400);
@@ -748,6 +934,10 @@ usuarios.patch('/inscripciones/:id', async (c) => {
   );
   if (!existing) return c.json({ message: 'Inscripción no encontrada.' }, 404);
 
+  const denied = await ensureEnrollmentAccess(c, existing);
+  if (denied) return denied;
+
+  const authUser = c.get('user');
   const body = await readJson(c);
   const sets: string[] = [];
   const params: unknown[] = [];
@@ -756,6 +946,19 @@ usuarios.patch('/inscripciones/:id', async (c) => {
   if (estado) {
     if (!validEnrollmentEstados.has(estado)) {
       return c.json({ message: 'Estado de inscripción no válido.' }, 400);
+    }
+    if (
+      estado === 'completada' &&
+      authUser?.role !== 'super_admin' &&
+      Number(existing.progreso ?? 0) < 100
+    ) {
+      return c.json(
+        {
+          message:
+            'Completa todas las lecciones y deja tu reseña del curso antes de marcarlo como finalizado.',
+        },
+        409,
+      );
     }
     sets.push('estado = ?');
     params.push(estado);
@@ -766,6 +969,16 @@ usuarios.patch('/inscripciones/:id', async (c) => {
 
   const progreso = pickNumberValue(body, 'progreso', 'progress');
   if (progreso !== undefined) {
+    if (authUser?.role !== 'super_admin') {
+      return c.json(
+        {
+          message:
+            'El progreso se calcula automáticamente al completar las lecciones.',
+        },
+        403,
+      );
+    }
+
     const normalized = Math.max(0, Math.min(100, Math.round(progreso)));
     sets.push('progreso = ?');
     params.push(normalized);

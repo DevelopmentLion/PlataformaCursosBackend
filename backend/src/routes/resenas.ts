@@ -11,6 +11,7 @@ import {
   toId,
 } from '../lib/http';
 import { RESENA_SELECT } from '../lib/queries';
+import { recalcularProgresoInscripcion } from '../lib/progress';
 
 const resenas = new Hono<AppEnv>();
 
@@ -19,6 +20,29 @@ const findResena = async (
   id: string | number,
 ): Promise<DbRow | null> =>
   first<DbRow>(c, `${RESENA_SELECT} WHERE r.id = ? LIMIT 1`, id);
+
+/**
+ * La reseña forma parte de los requisitos del curso: al crearla, editarla o
+ * eliminarla se recalcula el progreso y el estado de la inscripción.
+ */
+const recalcularInscripcion = async (
+  c: Parameters<typeof first>[0],
+  usuarioId: string | number,
+  cursoId: string | number,
+): Promise<void> => {
+  const enrollment = await first<{ id: number }>(
+    c,
+    `SELECT id FROM inscripciones
+     WHERE usuario_id = ? AND curso_id = ?
+     LIMIT 1`,
+    usuarioId,
+    cursoId,
+  );
+
+  if (enrollment) {
+    await recalcularProgresoInscripcion(c, enrollment.id);
+  }
+};
 
 resenas.get('/cursos/:cursoId/resenas', async (c) => {
   const cursoId = parseId(c.req.param('cursoId'));
@@ -81,6 +105,8 @@ resenas.post('/cursos/:cursoId/resenas', async (c) => {
     Math.round(calificacion),
     comentario,
   );
+
+  await recalcularInscripcion(c, usuarioId, cursoId);
 
   const row = await first<DbRow>(
     c,
@@ -181,6 +207,12 @@ resenas.patch('/resenas/:id', async (c) => {
     id,
   );
 
+  await recalcularInscripcion(
+    c,
+    toId(existing.usuario_id),
+    toId(existing.curso_id),
+  );
+
   const row = await findResena(c, id);
   if (!row) return c.json({ message: 'Reseña no encontrada.' }, 404);
 
@@ -198,6 +230,12 @@ resenas.delete('/resenas/:id', async (c) => {
     c,
     'UPDATE resenas SET eliminado_en = CURRENT_TIMESTAMP WHERE id = ?',
     id,
+  );
+
+  await recalcularInscripcion(
+    c,
+    toId(existing.usuario_id),
+    toId(existing.curso_id),
   );
 
   return c.json({ success: true, message: 'Reseña eliminada.' });

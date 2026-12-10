@@ -71,6 +71,7 @@ export const mapSection = (row: DbRow): JsonObject => ({
   lessonsCount: toNumber(row.lecciones_count),
   duration: optionalText(row.duracion),
   orden: toNumber(row.orden),
+  porcentaje: toNumber(row.porcentaje),
 });
 
 export const mapCourse = (
@@ -137,6 +138,7 @@ export const mapLesson = (row: DbRow, contenido: JsonObject[] = []): JsonObject 
   descripcion: optionalText(row.descripcion),
   orden: toNumber(row.orden),
   esPreview: bool(row.es_preview),
+  porcentaje: toNumber(row.porcentaje),
   contenido,
 });
 
@@ -147,6 +149,7 @@ export const mapContentSection = (row: DbRow, lessons: JsonObject[] = []): JsonO
   descripcion: optionalText(row.descripcion),
   duracion: optionalText(row.duracion),
   orden: toNumber(row.orden),
+  porcentaje: toNumber(row.porcentaje),
   lecciones: lessons,
 });
 
