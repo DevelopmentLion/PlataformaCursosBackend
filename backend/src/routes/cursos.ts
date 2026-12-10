@@ -1282,6 +1282,171 @@ cursos.post('/lecciones/:leccionId/contenidos', async (c) => {
   );
 });
 
+/**
+ * Actualiza un contenido existente (título, URL, texto libre, tamaño,
+ * permiso de descarga y orden). Solo modifica los campos enviados.
+ */
+cursos.patch('/contenidos/:contenidoId', async (c) => {
+  const contentId = parseId(c.req.param('contenidoId'));
+  if (!contentId) return c.json({ message: 'ID de contenido no válido.' }, 400);
+
+  const current = await first<DbRow>(
+    c,
+    'SELECT * FROM contenido_lecciones WHERE id = ? AND eliminado_en IS NULL LIMIT 1',
+    contentId,
+  );
+  if (!current) return c.json({ message: 'Contenido no encontrado.' }, 404);
+
+  const body = await readJson(c);
+  const sets: string[] = [];
+  const params: unknown[] = [];
+
+  const titulo = pickString(body, 'titulo', 'title');
+  if (titulo !== undefined) {
+    sets.push('titulo = ?');
+    params.push(titulo);
+  }
+
+  const url = pickString(body, 'url');
+  if (url !== undefined) {
+    sets.push('url = ?');
+    params.push(url);
+  }
+
+  const contenido = pickString(body, 'contenido', 'content');
+  if (contenido !== undefined) {
+    sets.push('contenido = ?');
+    params.push(contenido);
+  }
+
+  const duracion = pickString(body, 'duracion', 'duration');
+  if (duracion !== undefined) {
+    sets.push('duracion = ?');
+    params.push(duracion);
+  }
+
+  const tamanoArchivo = pickString(
+    body,
+    'tamanoArchivo',
+    'tamano_archivo',
+    'fileSize',
+  );
+  if (tamanoArchivo !== undefined) {
+    sets.push('tamano_archivo = ?');
+    params.push(tamanoArchivo);
+  }
+
+  const descargable = pickBooleanValue(
+    body,
+    'descargable',
+    'allowDownload',
+    'allow_download',
+  );
+  if (descargable !== undefined) {
+    sets.push('descargable = ?');
+    params.push(descargable ? 1 : 0);
+  }
+
+  const orden = pickNumberValue(body, 'orden', 'order');
+  if (orden !== undefined) {
+    sets.push('orden = ?');
+    params.push(orden);
+  }
+
+  if (sets.length === 0) {
+    return c.json({ message: 'No hay cambios para aplicar.' }, 400);
+  }
+
+  await run(
+    c,
+    `UPDATE contenido_lecciones
+        SET ${sets.join(', ')}, fecha_actualizacion = CURRENT_TIMESTAMP
+      WHERE id = ?`,
+    ...params,
+    contentId,
+  );
+
+  const updated = await first<DbRow>(
+    c,
+    'SELECT * FROM contenido_lecciones WHERE id = ? LIMIT 1',
+    contentId,
+  );
+
+  return c.json(mapContentItem(updated ?? current));
+});
+
+/**
+ * Guarda el orden de los contenidos de una lección.
+ * Recibe `contenidoIds` en el orden deseado (primero a último).
+ */
+cursos.put('/lecciones/:leccionId/contenidos/orden', async (c) => {
+  const lessonId = parseId(c.req.param('leccionId'));
+  if (!lessonId) return c.json({ message: 'ID de lección no válido.' }, 400);
+
+  const lesson = await first<{ id: number }>(
+    c,
+    'SELECT id FROM lecciones WHERE id = ? AND eliminado_en IS NULL LIMIT 1',
+    lessonId,
+  );
+  if (!lesson) return c.json({ message: 'Lección no encontrada.' }, 404);
+
+  const body = await readJson(c);
+  const raw =
+    body.contenidoIds ?? body.contentIds ?? body.contenidos ?? body.ids;
+  if (!Array.isArray(raw)) {
+    return c.json(
+      { message: 'Envía la lista de contenidos en el orden deseado.' },
+      400,
+    );
+  }
+
+  const ids = Array.from(
+    new Set(
+      raw
+        .map((item) => parseId(String(item)))
+        .filter((id): id is number => id !== null),
+    ),
+  );
+  if (ids.length === 0) {
+    return c.json({ message: 'La lista de contenidos está vacía.' }, 400);
+  }
+
+  const rows = await all<{ id: number }>(
+    c,
+    `SELECT id FROM contenido_lecciones
+      WHERE leccion_id = ? AND eliminado_en IS NULL`,
+    lessonId,
+  );
+  const existentes = rows.map((row) => Number(row.id));
+  const existentesSet = new Set(existentes);
+
+  if (ids.some((id) => !existentesSet.has(id))) {
+    return c.json(
+      { message: 'El orden incluye contenidos que no pertenecen a la lección.' },
+      400,
+    );
+  }
+
+  // Los contenidos que no vengan en la lista se mantienen al final.
+  const ordenFinal = [
+    ...ids,
+    ...existentes.filter((id) => !ids.includes(id)),
+  ];
+
+  await batch(
+    c,
+    ordenFinal.map((id, index) =>
+      c.env.DB.prepare(
+        `UPDATE contenido_lecciones
+            SET orden = ?, fecha_actualizacion = CURRENT_TIMESTAMP
+          WHERE id = ? AND leccion_id = ?`,
+      ).bind(index, id, lessonId),
+    ),
+  );
+
+  return c.json({ success: true, message: 'Orden actualizado.' });
+});
+
 cursos.delete('/contenidos/:contenidoId', async (c) => {
   const contentId = parseId(c.req.param('contenidoId'));
   if (!contentId) return c.json({ message: 'ID de contenido no válido.' }, 400);
