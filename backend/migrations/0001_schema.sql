@@ -358,6 +358,8 @@ CREATE TABLE IF NOT EXISTS contenido_lecciones (
 
   duracion               TEXT,
   tamano_archivo         TEXT,
+  descargable            INTEGER         NOT NULL DEFAULT 1
+                                         CHECK (descargable IN (0, 1)),
   orden                  INTEGER         NOT NULL DEFAULT 0,
 
   fecha_creacion         TEXT            NOT NULL DEFAULT CURRENT_TIMESTAMP,

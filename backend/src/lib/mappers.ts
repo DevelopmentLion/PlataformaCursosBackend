@@ -128,6 +128,10 @@ export const mapContentItem = (row: DbRow): JsonObject => ({
   contenido: optionalText(row.contenido),
   duracion: optionalText(row.duracion),
   tamanoArchivo: optionalText(row.tamano_archivo),
+  descargable:
+    row.descargable === undefined || row.descargable === null
+      ? true
+      : bool(row.descargable),
   orden: toNumber(row.orden),
 });
 

@@ -1245,11 +1245,14 @@ cursos.post('/lecciones/:leccionId/contenidos', async (c) => {
   );
 
   const orden = pickNumberValue(body, 'orden', 'order') ?? count?.total ?? 0;
+  const descargable =
+    pickBooleanValue(body, 'descargable', 'allowDownload', 'allow_download') ??
+    true;
   const result = await run(
     c,
     `INSERT INTO contenido_lecciones
-      (leccion_id, tipo, titulo, url, contenido, duracion, tamano_archivo, orden)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      (leccion_id, tipo, titulo, url, contenido, duracion, tamano_archivo, descargable, orden)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     lessonId,
     tipo,
     titulo,
@@ -1257,6 +1260,7 @@ cursos.post('/lecciones/:leccionId/contenidos', async (c) => {
     contenido ?? null,
     pickString(body, 'duracion', 'duration') ?? null,
     pickString(body, 'tamanoArchivo', 'tamano_archivo', 'fileSize') ?? null,
+    descargable ? 1 : 0,
     orden,
   );
 
@@ -1271,6 +1275,7 @@ cursos.post('/lecciones/:leccionId/contenidos', async (c) => {
       duracion: pickString(body, 'duracion', 'duration') ?? null,
       tamano_archivo:
         pickString(body, 'tamanoArchivo', 'tamano_archivo', 'fileSize') ?? null,
+      descargable: descargable ? 1 : 0,
       orden,
     }),
     201,
