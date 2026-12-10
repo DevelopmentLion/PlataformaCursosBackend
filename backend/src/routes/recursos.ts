@@ -187,7 +187,7 @@ recursos.get('/archivos/:key', async (c) => {
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   headers.set('etag', object.httpEtag);
-  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  headers.set('Cache-Control', 'public, max-age=86400');
   headers.set('Content-Disposition', 'inline');
 
   return new Response(object.body, { headers });
