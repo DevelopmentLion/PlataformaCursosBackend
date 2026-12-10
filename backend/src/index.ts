@@ -33,7 +33,15 @@ app.use('*', logger());
 // Las imágenes de portada y los archivos de recursos se sirven desde este
 // Worker y se muestran en el frontend (otro origen), por eso se permite
 // incrustarlos entre sitios.
-app.use('*', secureHeaders({ crossOriginResourcePolicy: 'cross-origin' }));
+// xFrameOptions se desactiva porque el valor por defecto (SAMEORIGIN) hacía
+// que el navegador bloqueara los PDFs/archivos embebidos en la plataforma.
+app.use(
+  '*',
+  secureHeaders({
+    crossOriginResourcePolicy: 'cross-origin',
+    xFrameOptions: false,
+  }),
+);
 app.use(
   '*',
   cors({
